@@ -48,9 +48,15 @@ def _require_site_metadata(model) -> tuple[str, tuple[str, ...]]:
     xi_site = getattr(model, "xi_site", None)
     hyper_sites = getattr(model, "hyper_sites", None)
     if not isinstance(xi_site, str):
+        extra = ""
+        if getattr(model, "xi_nonlinear_site", None):
+            extra = (
+                " This model was built with split_xi=True; rebuild with "
+                "split_xi=False for the Hessian kernel."
+            )
         raise TypeError(
             "geometry kernel requires model.xi_site (a str); the built joint "
-            "model does not expose it"
+            "model does not expose it." + extra
         )
     if hyper_sites is None:
         raise ValueError(

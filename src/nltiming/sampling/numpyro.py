@@ -698,6 +698,7 @@ def joint_model(
     origin_extsignals=None,
     priors: Mapping[str, Any] | None = None,
     fixed: Mapping[str, float] | None = None,
+    split_xi: bool = False,
 ) -> Callable[[], None]:
     """Build the joint full-basis NumPyro model (§6.4).
 
@@ -716,6 +717,28 @@ def joint_model(
     Requires ``ctx`` to be built with ``whitening=None`` (or otherwise carry an
     identity static affine layer): the dynamic transport is the ONE affine layer
     (§5.5). The existing static :func:`model` builder is untouched.
+
+    NumPyro's structured ``dense_mass`` groups by site name, so the default
+    single ``xi`` site can only be densified as a whole. ``split_xi=True``
+    declares the same standard normal as two sites — ``{stem}_joint_xi_nl``
+    over the nonlinear fitpar positions and ``{stem}_joint_xi_lin`` over the
+    whitened remainder (identically-linear fitpars and GP coefficients) —
+    scattered back into one vector before the transport. The target density
+    and the transport are unchanged; only the site partition differs::
+
+        model = joint_model(likelihood, ctx, split_xi=True)
+        dense_mass = [(model.xi_nonlinear_site, *model.hyper_sites)]
+
+    A covariance-based mass matrix cannot fix a heavy-tailed coordinate: it
+    scales each direction by its variance, which over-steps the bulk of a
+    heavy tail. Poorly constrained parallax is the usual case; use
+    :func:`decentered_model`, not a denser mass.
+
+    When ``split_xi=True`` the model exposes ``xi_nonlinear_site``,
+    ``xi_linear_site``, ``xi_nonlinear_index`` and ``xi_linear_index``
+    (positions into the transport vector), and sets ``xi_site`` to ``None``.
+    Consumers that require a single vector site — notably
+    :mod:`nltiming.geometry` — must be given an unsplit model.
     """
     _require_differentiable_timing(ctx, caller="sampling.numpyro.joint_model")
     import jax.numpy as jnp
@@ -776,6 +799,30 @@ def joint_model(
     name_stem = ctx.name_stem
     joint_site = ctx.joint_site
 
+    xi_nl_site = xi_lin_site = None
+    idx_nl = idx_lin = None
+    if split_xi:
+        # Positions of the nonlinear fitpars inside the transport vector. The
+        # timing block is one contiguous slice; everything outside it is GP
+        # coefficients, which the whitening handles exactly, so they join the
+        # linear side.
+        tslice = transport.index[joint_site]
+        linear_names = frozenset(ctx.identically_linear)
+        nl = [
+            tslice.start + i
+            for i, nm in enumerate(sampled_all)
+            if nm not in linear_names
+        ]
+        if not nl:
+            raise ValueError(
+                "split_xi=True but every sampled fitpar is identically linear, "
+                "so the nonlinear block would be empty; use split_xi=False"
+            )
+        idx_nl = np.asarray(nl, dtype=int)
+        idx_lin = np.asarray(sorted(set(range(dim)) - set(nl)), dtype=int)
+        xi_nl_site = f"{ctx.name_stem}_joint_xi_nl"
+        xi_lin_site = f"{ctx.name_stem}_joint_xi_lin"
+
     def nlt_joint_model() -> None:
         params = dict(fixed_params)
         for par in free:
@@ -789,7 +836,20 @@ def joint_model(
             else:
                 params[par] = numpyro.sample(par, dist.Uniform(lo, hi))
 
-        xi = numpyro.sample(xi_site, dist.Normal(0.0, 1.0).expand([dim]).to_event(1))
+        if split_xi:
+            # Same N(0, I) as the unsplit branch, declared as two sites so a
+            # structured dense_mass can cover the nonlinear block alone.
+            xi_nl = numpyro.sample(
+                xi_nl_site, dist.Normal(0.0, 1.0).expand([idx_nl.size]).to_event(1)
+            )
+            xi_lin = numpyro.sample(
+                xi_lin_site, dist.Normal(0.0, 1.0).expand([idx_lin.size]).to_event(1)
+            )
+            xi = jnp.zeros(dim).at[idx_nl].set(xi_nl).at[idx_lin].set(xi_lin)
+        else:
+            xi = numpyro.sample(
+                xi_site, dist.Normal(0.0, 1.0).expand([dim]).to_event(1)
+            )
         q, ldj = transport.apply(params, xi)
         parts = transport.split(q)
 
@@ -806,7 +866,13 @@ def joint_model(
         numpyro.factor("nlt_joint", logtarget + ldj + 0.5 * jnp.sum(xi * xi))
 
     nlt_joint_model.transport = transport
-    nlt_joint_model.xi_site = xi_site
+    # None under split_xi: there is no single vector site to hand to consumers
+    # that assume one (nltiming.geometry raises its own message on that).
+    nlt_joint_model.xi_site = None if split_xi else xi_site
+    nlt_joint_model.xi_nonlinear_site = xi_nl_site
+    nlt_joint_model.xi_linear_site = xi_lin_site
+    nlt_joint_model.xi_nonlinear_index = idx_nl
+    nlt_joint_model.xi_linear_index = idx_lin
     nlt_joint_model.hyper_sites = tuple(free)
     nlt_joint_model.to_df = lambda samples: joint_samples_to_frame(samples, ctx)
     return nlt_joint_model
@@ -1331,6 +1397,31 @@ def timing_init_values(ctx) -> dict[str, Any]:
     return {ctx.latent_name_for_coord(): jnp.zeros((ndim,), dtype=jnp.float64)}
 
 
+def _nuts_init_values(model_fn: Callable[[], None], ctx) -> dict[str, Any]:
+    """Zero the model's actual ``xi`` site(s); split models have two."""
+    import jax.numpy as jnp
+
+    nl = getattr(model_fn, "xi_nonlinear_site", None)
+    lin = getattr(model_fn, "xi_linear_site", None)
+    idx_nl = getattr(model_fn, "xi_nonlinear_index", None)
+    idx_lin = getattr(model_fn, "xi_linear_index", None)
+    if (
+        isinstance(nl, str)
+        and isinstance(lin, str)
+        and idx_nl is not None
+        and idx_lin is not None
+    ):
+        return {
+            nl: jnp.zeros((int(np.asarray(idx_nl).size),), dtype=jnp.float64),
+            lin: jnp.zeros((int(np.asarray(idx_lin).size),), dtype=jnp.float64),
+        }
+    xi = getattr(model_fn, "xi_site", None)
+    transport = getattr(model_fn, "transport", None)
+    if isinstance(xi, str) and transport is not None:
+        return {xi: jnp.zeros((int(transport.dimension),), dtype=jnp.float64)}
+    return timing_init_values(ctx)
+
+
 # The NUTS integrator state fields the chain-preserving diagnostics record
 # (§10). Callers must pass these to ``mcmc.run(..., extra_fields=...)`` for
 # :func:`chain_diagnostics` to read them back.
@@ -1350,6 +1441,14 @@ def resolve_dense_mass(model_fn: Callable[[], None], dense_mass: Any) -> Any:
     least two hyperparameters, and ``False`` otherwise. It never places the
     vector ``xi`` site in a dense block. Any other (NumPyro-compatible) value —
     ``bool`` or an explicit list of site groups — is forwarded unchanged.
+
+    To densify only the nonlinear timing axes, build with ``split_xi=True`` and
+    pass the group explicitly (a covariance metric will not rescue a
+    heavy-tailed axis; see :func:`joint_model`)::
+
+        model = joint_model(likelihood, ctx, split_xi=True)
+        nuts(model, ctx,
+             dense_mass=[(model.xi_nonlinear_site, *model.hyper_sites)])
 
     .. warning::
 
@@ -1400,7 +1499,8 @@ def nuts(
     This is an opinionated convenience recipe, not the canonical integration
     path (see the module docstring). Timing coordinates initialize at the
     engine reference (zero in sampling coordinates) unless ``init_strategy``
-    is given explicitly, in which case it wins outright. Run the returned
+    is given explicitly, in which case it wins outright. A ``joint_model``
+    built with ``split_xi=True`` zeros both ``xi`` sites. Run the returned
     object with ``mcmc.run(jax.random.PRNGKey(seed))``.
 
     ``dense_mass`` defaults to ``"auto"`` block adaptation: a joint model with
@@ -1428,7 +1528,7 @@ def nuts(
     from numpyro.infer import MCMC, NUTS, init_to_value
 
     if init_strategy is None:
-        init_strategy = init_to_value(values=timing_init_values(ctx))
+        init_strategy = init_to_value(values=_nuts_init_values(model_fn, ctx))
 
     kernel = NUTS(
         model_fn,
