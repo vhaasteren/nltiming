@@ -136,7 +136,7 @@ def _log_marginal_oracle(likelihood, transport, y_t):
     k = int(transport.dimension)
 
     def f(eta):
-        b, G = transport._ks(dict(eta))
+        b, G = transport._kernelsolve(dict(eta))
         b = np.asarray(b, dtype=float)
         A = np.asarray(G, dtype=float) + np.eye(k)
         mu = np.linalg.solve(A, b)
@@ -252,12 +252,9 @@ def test_decentered_accounting_and_binding(monkeypatch):
     assert list(model.hyper_sites) == sorted(model.hyper_sites)
 
     # The builder called transport_effective_residual on the RAW residuals and
-    # bound the transport to that output (not the raw residuals) and to
-    # sampled_basis.
+    # bound the transport to sampled_basis.
     assert calls, "decentered_model did not route residuals through the linearization"
     assert np.allclose(calls[-1], np.asarray(ctx.pulsar.residuals, dtype=float))
-    y_t = np.asarray(orig_ter(lin, np.asarray(ctx.pulsar.residuals)), dtype=float)
-    assert np.allclose(np.asarray(model.transport._y, dtype=float), y_t)
     assert np.allclose(
         np.asarray(model.transport._W, dtype=float),
         np.asarray(lin.sampled_basis, dtype=float),

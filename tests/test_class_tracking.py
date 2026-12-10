@@ -20,6 +20,7 @@ from test_decentered_model import _DiscoveryPulsar
 
 import nltiming.sampling as nlts
 from nltiming import TimingInference
+from nltiming.metric import discovery_transport_digest as _digest
 from nltiming.nonlinear_timing_model import TimingSpec
 
 
@@ -92,7 +93,7 @@ def test_tracked_joint_model_matches_frozen_at_bake_point():
     lp_t2, _ = log_density(tracked, (), {}, site2)
     lp_f2, _ = log_density(frozen, (), {}, site2)
     assert abs(float(lp_t2) - float(lp_f2)) > 1e-6
-    assert tracked.transport.fingerprint() != frozen.transport.fingerprint()
+    assert _digest(tracked.transport) != _digest(frozen.transport)
 
 
 def test_ecorr_gp_and_sm_forms_give_the_same_tracked_transport():
@@ -187,8 +188,8 @@ def test_joint_model_multi_with_per_pulsar_trackers_builds_and_evaluates():
     assert len(tracked.transports) == 2
     for t_t, t_f in zip(tracked.transports, frozen.transports):
         assert "tracking" in t_t.diagnostics() and "tracking" not in t_f.diagnostics()
-        assert t_t.fingerprint() != t_f.fingerprint()
-    assert tracked.transports[0].fingerprint() != tracked.transports[1].fingerprint()
+        assert _digest(t_t) != _digest(t_f)
+    assert _digest(tracked.transports[0]) != _digest(tracked.transports[1])
 
     init = {
         f"{ctx.name_stem}_joint_xi": jnp.zeros(tr.dimension)

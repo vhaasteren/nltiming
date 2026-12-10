@@ -189,7 +189,8 @@ def discovery_signals(
     Up to four pieces: the exact sampled nonlinear delay ``d_anchor(z_s)`` (with
     z-marginalized axes held at their fixed expansion delta), the delta-flat
     improper ``M_f`` GP, the proper unit-normal z-prior ``W_m`` GP
-    (``makegp_standard_normal``), and the parameter-free ``c_m`` intercept delay.
+    (``makegp_improper`` with ``constant=1``), and the parameter-free ``c_m``
+    intercept delay.
 
     Parameters
     ----------
@@ -268,10 +269,18 @@ def discovery_signals(
                 "discovery_signals requires the context linearization to emit the "
                 "z-prior W_m block; call ctx.discovery_signals()"
             )
-        from discovery.signals import makegp_standard_normal
-
-        W_m = np.asarray(linearization.marginalized_z_basis, dtype=float)
-        signals.append(makegp_standard_normal(pulsar, W_m, name=f"{name}_zprior"))
+        W_m = np.asarray(linearization.marginalized_z_basis, dtype=np.float64)
+        if W_m.ndim != 2:
+            raise ValueError("z-prior basis W_m must be 2-D (n_toa, k)")
+        # Unit-normal coefficient prior: a constant GP with variance exactly 1.
+        zprior = discovery_signals.makegp_improper(
+            pulsar, W_m, constant=1.0, name=f"{name}_zprior"
+        )
+        k_m = W_m.shape[1]
+        zprior.index = {
+            f"{pulsar.name}_{name}_zprior_coefficients({k_m})": slice(0, k_m)
+        }
+        signals.append(zprior)
         c_m = np.asarray(linearization.marginalized_z_intercept, dtype=float)
         if np.any(c_m != 0.0):
             signals.append(_build_cm_delay(pulsar, name, c_m))

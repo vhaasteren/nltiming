@@ -118,5 +118,6 @@ def test_kernel_requires_site_metadata():
 
         numpyro.sample("xi", dist.Normal(0.0, 1.0).expand([2]).to_event(1))
 
-    with pytest.raises(TypeError, match="xi_site"):
+    with pytest.raises(TypeError, match="xi_site") as excinfo:
         target_metrics_at(bare_model, xi=np.zeros(2), hyper={})
+    assert "split_xi" not in str(excinfo.value)
