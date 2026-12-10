@@ -1179,9 +1179,8 @@ def joint_run_manifest(ctx, transport, **kwargs):
     Works for ANY dynamic transport: the joint full-basis
     :class:`discovery.transport.Transport` and the marginalized
     :class:`discovery.transport.MarginalTransport`
-    (:func:`decentered_model`), whose D8-compatible ``diagnostics()`` /
-    ``fingerprint()`` :func:`~nltiming.metric.dynamic_transport_record` already
-    consumes.
+    (:func:`decentered_model`), whose D8-compatible ``diagnostics()``
+    :func:`~nltiming.metric.dynamic_transport_record` already consumes.
     """
     from ..metric import dynamic_transport_record
 
@@ -1200,11 +1199,13 @@ def _decentered_model_fingerprint(ctx, transport, free, origin) -> str:
     import hashlib
     import json
 
+    from ..metric import discovery_transport_digest
+
     payload = json.dumps(
         {
             "schema": "nlt-decentered-model-v2",
             "context_fingerprint": ctx.fingerprint(),
-            "transport_fingerprint": transport.fingerprint(),
+            "transport_fingerprint": discovery_transport_digest(transport),
             "hyper_sites": list(free),
             "origin": str(origin),
         },

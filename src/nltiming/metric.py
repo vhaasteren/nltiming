@@ -221,8 +221,8 @@ class DynamicTransportRecord:
     record is **not** latent-decodable. It captures the transport structure
     (block names/dimensions/order, reference-noise description, parameter
     dependencies, origin policy) plus the transport digest — never an opaque
-    Python closure. Built from a Discovery ``Transport``'s ``diagnostics()`` and
-    ``fingerprint()``.
+    Python closure. Built from a Discovery ``Transport``'s ``diagnostics()`` (see
+    :func:`discovery_transport_digest`).
     """
 
     transport_digest: str
@@ -261,10 +261,38 @@ class DynamicTransportRecord:
         )
 
 
+_DISCOVERY_TRANSPORT_SCHEMAS = {
+    "MarginalTransport": "discovery-marginal-transport-v1",
+    "ArrayTransport": "discovery-array-transport-v1",
+}
+
+
+def discovery_transport_digest(transport) -> str:
+    """Structural digest of a Discovery transport.
+
+    Digests only the parameter-free ``diagnostics()`` structure, under a schema
+    named by the transport class (``MarginalTransport``, ``ArrayTransport``, else
+    the per-pulsar ``Transport``).
+    """
+    schema = "discovery-transport-v1"
+    for cls in type(transport).__mro__:
+        if cls.__name__ in _DISCOVERY_TRANSPORT_SCHEMAS:
+            schema = _DISCOVERY_TRANSPORT_SCHEMAS[cls.__name__]
+            break
+    payload = {"schema": schema, "structure": transport.diagnostics()}
+    return (
+        "sha256:"
+        + hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    )
+
+
 def dynamic_transport_record(transport) -> DynamicTransportRecord:
     """Build a :class:`DynamicTransportRecord` from a Discovery ``Transport``.
 
-    Consumes the transport's structural ``diagnostics()`` and ``fingerprint()``
+    Consumes the transport's structural ``diagnostics()`` and its
+    :func:`discovery_transport_digest`
     (Track J); no closure is serialized. Works for a single ``Transport`` (which
     reports ``blocks``) or an ``ArrayTransport`` (``per_pulsar``).
     """
@@ -281,7 +309,7 @@ def dynamic_transport_record(transport) -> DynamicTransportRecord:
         origin = str(per[0].get("origin", "")) if per else ""
     params = sorted({p for b in blocks for p in b.get("params", [])})
     return DynamicTransportRecord(
-        transport_digest=transport.fingerprint(),
+        transport_digest=discovery_transport_digest(transport),
         structure=structure,
         dimension=dimension,
         reference_noise=reference_noise,
