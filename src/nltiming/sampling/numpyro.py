@@ -1014,7 +1014,10 @@ def joint_model_multi(
 
     # A class-tracking reference carries ONE pulsar's kernel, toaerrs and
     # class layout; it is never broadcast. Plain string references are.
-    from discovery.transport import ClassTracking
+    from discovery import transport as dst
+
+    # () until Discovery ships class tracking: isinstance(x, ()) is False.
+    ClassTracking = getattr(dst, "ClassTracking", ())
 
     if isinstance(reference_noise, (list, tuple)):
         refs = list(reference_noise)

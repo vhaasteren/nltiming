@@ -171,3 +171,21 @@ def test_nuts_init_values_follow_model_sites():
     assert set(plain_init) == {plain.xi_site}
     assert tuple(plain_init[plain.xi_site].shape) == (int(plain.transport.dimension),)
     np.testing.assert_array_equal(plain_init[plain.xi_site], 0.0)
+
+
+def test_joint_model_multi_builds_with_a_plain_reference():
+    # A string reference must not need Discovery's class-tracking support.
+    ntm = TimingSpec(
+        engines="jug", inference=TimingInference.sample_all(), name="timing"
+    )
+    ctx = ntm.for_pulsar(_DiscoveryPulsar())
+    likelihood = ds.PulsarLikelihood(
+        [
+            ctx.pulsar.residuals,
+            ds.makenoise_measurement_simple(ctx.pulsar, _NOISE),
+            ds.makegp_fourier(ctx.pulsar, ds.powerlaw, _COMPONENTS, name="red_noise"),
+            *ctx.discovery_signals(joint=True),
+        ]
+    )
+    model = nlts.numpyro.joint_model_multi([likelihood], [ctx], priors=_PRIORS)
+    assert len(model.transports) == 1
